@@ -164,6 +164,11 @@ func handleStream(cfg *Config, st *smux.Stream, allowed, allowedUDP map[uint16]s
 	}
 	_ = st.SetReadDeadline(time.Time{})
 
+	if kind == kindProbe {
+		_ = st.SetDeadline(time.Now().Add(probeTimeout))
+		answerProbe(st)
+		return
+	}
 	if kind == kindUDP {
 		dst, ok := allowedUDP[port]
 		if !ok {

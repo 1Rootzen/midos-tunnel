@@ -11,6 +11,7 @@ const routes = [
   { path: '/tunnel/:id', component: () => import('./pages/TunnelPage.vue'), props: true, meta: { nav: 'tunnels' } },
   { path: '/edit/:id', component: () => import('./pages/EditPage.vue'), props: true, meta: { nav: 'tunnels' } },
   { path: '/kernel', component: () => import('./pages/KernelPage.vue'), meta: { nav: 'tunnels' } },
+  { path: '/combo', component: () => import('./pages/ComboPage.vue'), meta: { nav: 'combo' } },
   { path: '/servers', component: () => import('./pages/ServersPage.vue'), meta: { nav: 'servers' } },
   { path: '/topology', component: () => import('./pages/TopologyPage.vue'), meta: { nav: 'topology' } },
   { path: '/benchmark', component: () => import('./pages/BenchmarkPage.vue'), meta: { nav: 'benchmark' } },

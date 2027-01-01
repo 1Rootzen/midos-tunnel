@@ -30,10 +30,11 @@ type stallConn struct {
 	until time.Time
 	once  sync.Once
 	dead  chan struct{}
+	left  *atomic.Int64 // bytes it still takes in, when set
 }
 
 func (c *stallConn) stalled() bool {
-	if time.Now().Before(c.until) {
+	if time.Now().Before(c.until) && (c.left == nil || c.left.Load() > 0) {
 		return false
 	}
 	c.once.Do(func() { close(c.dead) })
@@ -47,6 +48,9 @@ func (c *stallConn) Read(p []byte) (int, error) {
 	}
 	_ = c.Conn.SetReadDeadline(c.until)
 	n, err := c.Conn.Read(p)
+	if c.left != nil {
+		c.left.Add(int64(-n))
+	}
 	if err != nil && c.stalled() {
 		select {}
 	}
@@ -63,6 +67,13 @@ func (c *stallConn) Write(p []byte) (int, error) {
 // bashSSHServer serves SSH on loopback and runs every command with the local
 // bash. With life > 0 each connection stalls that long after it is accepted.
 func bashSSHServer(t *testing.T, life time.Duration) string {
+	t.Helper()
+	return bashSSHServerCut(t, life, 0)
+}
+
+// bashSSHServerCut is bashSSHServer with connections that also stall once they
+// have taken in so many bytes.
+func bashSSHServerCut(t *testing.T, life time.Duration, bytes int64) string {
 	t.Helper()
 	bash, err := exec.LookPath("bash")
 	if err != nil {
@@ -85,7 +96,12 @@ func bashSSHServer(t *testing.T, life time.Duration) string {
 			}
 			var c net.Conn = raw
 			if life > 0 {
-				c = &stallConn{Conn: raw, until: time.Now().Add(life), dead: make(chan struct{})}
+				sc := &stallConn{Conn: raw, until: time.Now().Add(life), dead: make(chan struct{})}
+				if bytes > 0 {
+					sc.left = new(atomic.Int64)
+					sc.left.Store(bytes)
+				}
+				c = sc
 			}
 			go serveBash(c, cfg, bash)
 		}
@@ -284,4 +300,134 @@ func TestJobExecLendsPayloads(t *testing.T) {
 	if out, err := runJob(t, ex, "sha256sum | cut -d' ' -f1", small); err != nil || strings.TrimSpace(out) != hex.EncodeToString(sum[:]) {
 		t.Fatalf("payload sent in pieces: %q %v", out, err)
 	}
+}
+
+// A route that cuts every connection after a few kilobytes: the payload comes
+// from its published copy, a small one still goes over in small pieces, and a
+// large one is refused quickly with the reason.
+func TestJobExecRouteCutsByBytes(t *testing.T) {
+	oldOp, oldPiece := jobOpTimeout, jobPieceLimit
+	jobOpTimeout, jobPieceLimit = 3*time.Second, 2*time.Second
+	t.Cleanup(func() { jobOpTimeout, jobPieceLimit = oldOp, oldPiece; jobPublished = nil })
+	ex := testJobExec(t, bashSSHServerCut(t, time.Minute, 12<<10))
+
+	data := make([]byte, 2<<20)
+	_, _ = rand.Read(data)
+	small := data[:30<<10]
+	if out, err := runJob(t, ex, "sha256sum | cut -d' ' -f1", small); err != nil || strings.TrimSpace(out) != sha256Hex(small) {
+		t.Fatalf("small payload: %q %v", out, err)
+	}
+	if _, err := runJob(t, ex, "wc -c", data); !errors.Is(err, errRouteCuts) {
+		t.Fatalf("large payload: %v", err)
+	}
+
+	if _, err := exec.LookPath("curl"); err != nil {
+		t.Skip("no curl")
+	}
+	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/old" {
+			_, _ = w.Write(data[1:]) // another build under the same name
+			return
+		}
+		_, _ = w.Write(data)
+	}))
+	t.Cleanup(hs.Close)
+	jobPublished = func(sum string) []string {
+		if sum != sha256Hex(data) {
+			return nil
+		}
+		return []string{"http://127.0.0.1:1/gone", hs.URL + "/old", hs.URL + "/good"}
+	}
+	if out, err := runJob(t, ex, "sha256sum | cut -d' ' -f1", data); err != nil || strings.TrimSpace(out) != sha256Hex(data) {
+		t.Fatalf("published copy: %q %v", out, err)
+	}
+}
+
+// A first login over a route that stalls the handshake is retried the slim
+// way, and a login that fails says what is wrong.
+func TestFirstLogin(t *testing.T) {
+	// the slim handshake has to be clearly smaller, and work
+	sent := func(slim bool) int64 {
+		addr := bashSSHServer(t, 0)
+		var n int64
+		ex := testJobExec(t, countingProxy(t, addr, &n))
+		if slim {
+			ex = testJobExec(t, slimFor(t, countingProxy(t, addr, &n)))
+		}
+		if err := firstLogin(ex, []time.Duration{5 * time.Second}); err != nil {
+			t.Fatalf("slim=%v: %v", slim, err)
+		}
+		return atomic.LoadInt64(&n)
+	}
+	full, slim := sent(false), sent(true)
+	t.Logf("client sends %d bytes, slim %d", full, slim)
+	if slim > full*3/4 {
+		t.Fatalf("slim handshake sends %d bytes, the full one %d", slim, full)
+	}
+
+	// a route that stalls once the client has sent more than the slim handshake
+	limits := []time.Duration{time.Second, 3 * time.Second}
+	ex := testJobExec(t, bashSSHServerCut(t, time.Minute, (full+slim)/2))
+	if err := firstLogin(ex, limits); err != nil {
+		t.Fatalf("the slim retry should get through: %v", err)
+	}
+
+	// nothing gets through
+	ex = testJobExec(t, bashSSHServerCut(t, time.Minute, 600))
+	err := firstLogin(ex, limits[:1])
+	var st *sshStallError
+	if !errors.As(err, &st) || st.got == 0 || !strings.Contains(loginProblem(err), "وسط ورود") {
+		t.Fatalf("cut route: %v / %s", err, loginProblem(err))
+	}
+	ln, _ := net.Listen("tcp", "127.0.0.1:0") // accepts, never answers
+	t.Cleanup(func() { ln.Close() })
+	err = firstLogin(testJobExec(t, ln.Addr().String()), limits[:1])
+	if !errors.As(err, &st) || st.got != 0 || !strings.Contains(loginProblem(err), "هیچ جوابی") {
+		t.Fatalf("silent server: %v / %s", err, loginProblem(err))
+	}
+}
+
+func slimFor(t *testing.T, addr string) string {
+	sshSlim.Store(addr, true)
+	t.Cleanup(func() { sshSlim.Delete(addr) })
+	return addr
+}
+
+// countingProxy relays to addr and adds up what the client sends.
+func countingProxy(t *testing.T, addr string, n *int64) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				u, err := net.Dial("tcp", addr)
+				if err != nil {
+					return
+				}
+				defer u.Close()
+				go func() { _, _ = io.Copy(c, u); c.Close() }()
+				b := make([]byte, 4096)
+				for {
+					k, err := c.Read(b)
+					atomic.AddInt64(n, int64(k))
+					if k > 0 {
+						_, _ = u.Write(b[:k])
+					}
+					if err != nil {
+						return
+					}
+				}
+			}()
+		}
+	}()
+	return ln.Addr().String()
 }

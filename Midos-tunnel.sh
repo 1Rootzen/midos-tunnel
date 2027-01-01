@@ -1082,8 +1082,12 @@ install_deps() {
     [[ "$TUNNEL_MODE" == "ipsec" ]] && pkgs="$pkgs strongswan strongswan-starter libstrongswan-standard-plugins"
     apt-get update -qq > /dev/null 2>&1
     # shellcheck disable=SC2086
-    apt-get install -y -qq $pkgs > /dev/null 2>&1
-    apt-get install -y -qq iptables-persistent netfilter-persistent > /dev/null 2>&1
+    apt-get install -y -qq --no-remove $pkgs > /dev/null 2>&1
+    # These two conflict with ufw: apt would remove the server's firewall to make
+    # room for them and leave it open. They only bring rules back at boot, which
+    # Midos-tunnel.service does by itself, so they are never worth another package.
+    command -v ufw > /dev/null 2>&1 && return 0
+    apt-get install -y -qq --no-remove iptables-persistent netfilter-persistent > /dev/null 2>&1
 }
 
 # ──────────────────── IPSEC (strongswan) ────────────────────

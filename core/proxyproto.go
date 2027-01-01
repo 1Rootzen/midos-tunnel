@@ -26,6 +26,7 @@ import (
 const (
 	kindTCP = iota
 	kindUDP
+	kindProbe // see probe.go
 )
 
 // writeTCPOpen opens a TCP stream, with the user's address when there is one.
@@ -49,7 +50,7 @@ func writeTCPOpen(w io.Writer, port uint16, user net.Addr) error {
 	return err
 }
 
-// readStreamOpen reads any of the three stream openings.
+// readStreamOpen reads any of the stream openings: the three above and a probe.
 func readStreamOpen(r io.Reader) (kind int, port uint16, user *net.TCPAddr, err error) {
 	if port, err = readStreamHeader(r); err != nil {
 		return
@@ -75,6 +76,11 @@ func readStreamOpen(r io.Reader) (kind int, port uint16, user *net.TCPAddr, err 
 	case 4:
 	case 6:
 		n = 16
+	case famProbe:
+		if port == 0 {
+			return kindProbe, 0, nil, nil
+		}
+		fallthrough
 	default:
 		return 0, 0, nil, errors.New("bad address family")
 	}

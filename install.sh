@@ -12,7 +12,7 @@
 #  its link, user and password.
 #
 #  Environment (all optional):
-#      MIDOS_VERSION=v2.6.9      install this release instead of the latest
+#      MIDOS_VERSION=v2.7.0      install this release instead of the latest
 #      MIDOS_MIRROR=https://...  download the release files from a mirror
 #      MIDOS_PANEL_PORT=2053     panel port on first install (random otherwise)
 #      MIDOS_NO_KERNEL=1         skip the kernel-tunnel base
@@ -27,7 +27,7 @@ set -uo pipefail
 REPO="1Rootzen/midos-tunnel"
 # the release this installer was published with: its files are mirrored on
 # jsDelivr under the dist-vX.Y.Z tag, the fallback when GitHub is out of reach
-DIST_VERSION="2.6.9"
+DIST_VERSION="2.7.0"
 JSDELIVR_HOSTS="gcore.jsdelivr.net testingcf.jsdelivr.net cdn.jsdelivr.net fastly.jsdelivr.net"
 BIN="/usr/local/sbin/midos-tunnel"
 LEGACY_BIN="/usr/local/sbin/midos-veil" # where older installs kept the binary

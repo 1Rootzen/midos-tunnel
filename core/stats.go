@@ -154,6 +154,7 @@ func serveStats(cfg *Config) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(stats.snapshot(cfg))
 	})
+	mux.HandleFunc("/probe", handleProbe)
 	srv := &http.Server{Addr: cfg.StatsListen, Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 	if err := srv.ListenAndServe(); err != nil {
 		log.Printf("stats endpoint: %v", err)

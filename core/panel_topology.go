@@ -59,6 +59,11 @@ type topoLink struct {
 	// its slot so rebuilding the hub never renumbers the others
 	PSK  string `json:"psk,omitempty"`
 	Slot int    `json:"slot,omitempty"`
+
+	// a ready-made tunnel of the "combined tunnels" page: tls, tls6, gre or esp
+	// (panel_combo.go). Such a cable is a direct one; gre and esp also own a
+	// kernel tunnel between the same two servers that the relay runs over.
+	Combo string `json:"combo,omitempty"`
 }
 
 // cableStealth is what a direct cable does against filtering: the server name
@@ -174,7 +179,7 @@ func checkTopology(t *topology) error {
 			return fmt.Errorf("cable %s: these two servers already have a cable", l.ID)
 		}
 		pairs[key] = true
-		if l.Kind == "kernel" {
+		if hasKernel(l) {
 			k := l.A
 			if ra == "iran" {
 				k = l.B

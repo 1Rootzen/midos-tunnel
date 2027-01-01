@@ -22,6 +22,8 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -136,12 +138,48 @@ var fleetBootstrap = func(tgt sshTarget) (hostExec, string, func(), error) {
 		return dialSSHBy(ctx, addr, cfg, deadline)
 	}}
 	// the first login proves the address and the password, and pins the key
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-	if _, err := ex.op(ctx, "true", nil, 20*time.Second); err != nil {
-		return nil, "", nil, fmt.Errorf("اتصال SSH به %s ناموفق بود: %v", addr, err)
+	if err := firstLogin(ex, bootLimits); err != nil {
+		return nil, "", nil, fmt.Errorf("اتصال SSH به %s ناموفق بود: %s", addr, loginProblem(err))
 	}
 	return ex, fp, func() {}, nil
+}
+
+// bootLimits are the deadlines of the tries at a first login: short ones first,
+// since a handshake that works takes a second or two and one that has stalled
+// never recovers, then patient ones for a server that is slow to answer.
+var bootLimits = []time.Duration{8 * time.Second, 8 * time.Second, 12 * time.Second, 12 * time.Second, 25 * time.Second, 25 * time.Second}
+
+func firstLogin(ex jobExec, limits []time.Duration) error {
+	var err error
+	for i, limit := range limits {
+		if i > 0 {
+			time.Sleep(time.Duration(i) * 400 * time.Millisecond)
+		}
+		if _, err = ex.once(context.Background(), "true", nil, limit); err == nil || !transientSSH(err) {
+			return err
+		}
+	}
+	return err
+}
+
+// loginProblem says what a failed login means and what to do about it.
+func loginProblem(err error) string {
+	var st *sshStallError
+	var ne net.Error
+	m := err.Error()
+	switch {
+	case errors.As(err, &st) && st.got == 0:
+		return "پورت باز است ولی سرور هیچ جوابی نمی‌دهد. پورت SSH را بررسی کنید؛ اگر درست است، فیلترینگ مسیر ایران به این سرور SSH را می‌بندد (" + m + ")"
+	case errors.As(err, &st):
+		return "سرور جواب می‌دهد ولی مسیر ایران به این سرور اتصال SSH را وسط ورود قطع می‌کند. چند دقیقه بعد دوباره امتحان کنید یا پورت SSH سرور را عوض کنید (" + m + ")"
+	case strings.Contains(m, "unable to authenticate"):
+		return "نام کاربری، رمز یا کلید SSH درست نیست، یا ورود با رمز روی سرور بسته است (" + m + ")"
+	case strings.Contains(m, "connection refused"):
+		return "روی این پورت SSH روشن نیست؛ پورت SSH را بررسی کنید (" + m + ")"
+	case errors.As(err, &ne) && ne.Timeout():
+		return "این سرور از اینجا در دسترس نیست؛ IP و پورت و فایروالش را بررسی کنید (" + m + ")"
+	}
+	return m
 }
 
 func runOut(ctx context.Context, ex hostExec, cmd string) (string, error) {
@@ -329,13 +367,13 @@ func mergeServerOwned(in *topology, old topology) {
 		l := &in.Links[i]
 		seen[l.ID] = true
 		o, ok := ol[l.ID]
-		if ok && o.Tunnel != "" {
+		if ok && (o.Tunnel != "" || o.Combo != "") {
 			// an applied cable changes only through the panel (edit, unlink),
 			// so a page holding an older copy cannot undo an edit
 			*l = o
 			continue
 		}
-		l.Tunnel, l.PSK, l.Slot = o.Tunnel, o.PSK, o.Slot
+		l.Tunnel, l.PSK, l.Slot, l.Combo = o.Tunnel, o.PSK, o.Slot, ""
 	}
 	// nor can it drop an applied cable it has not seen yet (one built from
 	// the tunnel form while the designer was open), as long as both of its
@@ -422,6 +460,7 @@ type fleetJob struct {
 	started time.Time
 	done    bool
 	ok      bool
+	onStep  func(name string) // told about every step that starts
 }
 
 type fleetJobView struct {
@@ -437,6 +476,9 @@ func (j *fleetJob) begin(name string) int {
 	defer j.mu.Unlock()
 	j.steps = append(j.steps, fleetStep{Name: name, State: "run"})
 	_, _ = fmt.Fprintf(&j.log, "\n▶ %s\n", name)
+	if j.onStep != nil {
+		j.onStep(name)
+	}
 	return len(j.steps) - 1
 }
 
@@ -488,36 +530,47 @@ func (s *panelServer) handleFleetAdd(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, http.StatusBadRequest, "bad request")
 		return
 	}
+	node, tgt, useKey, job, code, err := s.registerServer(req)
+	if err != nil {
+		jsonError(w, code, err.Error())
+		return
+	}
+	s.audit(r, "fleet-add", node.Label+" "+node.IP+" ("+node.Kind+")")
+	go s.installServer(node, tgt, useKey, req.Upgrade, req.Bench, job)
+	jsonOK(w, map[string]any{"id": node.ID})
+}
+
+// registerServer checks a request to add a server (or set one up again), puts
+// the server on the map as "installing" and opens the job its install reports
+// to. On an error, code is the HTTP status that fits it.
+func (s *panelServer) registerServer(req fleetAddReq) (node topoNode, tgt sshTarget, useKey bool, job *fleetJob, code int, err error) {
+	bad := func(code int, msg string) (topoNode, sshTarget, bool, *fleetJob, int, error) {
+		return topoNode{}, sshTarget{}, false, nil, code, errors.New(msg)
+	}
 	req.IP = strings.TrimSpace(req.IP)
 	req.SSHUser = firstNonEmpty(strings.TrimSpace(req.SSHUser), "root")
 	if req.SSHPort == 0 {
 		req.SSHPort = 22
 	}
 	if req.Kind != "iran" && req.Kind != "kharej" {
-		jsonError(w, http.StatusBadRequest, "نوع سرور باید ایران یا خارج باشد")
-		return
+		return bad(http.StatusBadRequest, "نوع سرور باید ایران یا خارج باشد")
 	}
 	if !validHost(req.IP) {
-		jsonError(w, http.StatusBadRequest, "IP سرور معتبر نیست")
-		return
+		return bad(http.StatusBadRequest, "IP سرور معتبر نیست")
 	}
 	if req.SSHPort < 1 || req.SSHPort > 65535 || len(req.SSHUser) > 32 || len(req.Label) > 40 {
-		jsonError(w, http.StatusBadRequest, "پورت یا کاربر SSH معتبر نیست")
-		return
+		return bad(http.StatusBadRequest, "پورت یا کاربر SSH معتبر نیست")
 	}
 
 	s.fleetMu.Lock()
 	if j := s.fleetJobs[req.ID]; req.ID != "" && j != nil && !j.view().Done {
 		s.fleetMu.Unlock()
-		jsonError(w, http.StatusConflict, "نصب این سرور در حال انجام است")
-		return
+		return bad(http.StatusConflict, "نصب این سرور در حال انجام است")
 	}
 	s.fleetMu.Unlock()
 
 	// a server added before may be set up again with the mother's own key
-	var useKey bool
-	var node topoNode
-	err := s.updateTopology(func(t *topology) error {
+	err = s.updateTopology(func(t *topology) error {
 		idx := -1
 		for i, n := range t.Nodes {
 			if req.ID != "" && n.ID == req.ID {
@@ -564,17 +617,14 @@ func (s *panelServer) handleFleetAdd(w http.ResponseWriter, r *http.Request) {
 		return checkTopology(t)
 	})
 	if err != nil {
-		jsonError(w, http.StatusBadRequest, err.Error())
-		return
+		return bad(http.StatusBadRequest, err.Error())
 	}
-	job := &fleetJob{started: time.Now()}
+	job = &fleetJob{started: time.Now()}
 	s.fleetMu.Lock()
 	s.fleetJobs[node.ID] = job
 	s.fleetMu.Unlock()
-	tgt := sshTarget{Host: node.IP, Port: node.SSHPort, User: node.SSHUser, Password: req.Password, Key: req.Key}
-	s.audit(r, "fleet-add", node.Label+" "+node.IP+" ("+node.Kind+")")
-	go s.installServer(node, tgt, useKey, req.Upgrade, req.Bench, job)
-	jsonOK(w, map[string]any{"id": node.ID})
+	tgt = sshTarget{Host: node.IP, Port: node.SSHPort, User: node.SSHUser, Password: req.Password, Key: req.Key}
+	return node, tgt, useKey, job, http.StatusOK, nil
 }
 
 const factsScript = `export LC_ALL=C
@@ -781,12 +831,11 @@ grep -qF "$(echo "$L" | awk '{print $2}')" ~/.ssh/authorized_keys || echo "$L" >
 	if script, err := s.kernelScript(); err != nil {
 		job.end(i, "skip", "اسکریپت نصب روی سرور مادر نیست")
 	} else {
-		cmd := "cat > " + remoteInstaller + ".new && chmod 755 " + remoteInstaller + ".new && mv -f " + remoteInstaller + ".new " + remoteInstaller +
-			" && bash " + remoteInstaller + " prepare-kernel"
-		if node.Kind == "self" {
-			cmd = "bash " + remoteInstaller + " prepare-kernel"
+		cmd, stdin := "bash "+remoteInstaller+" prepare-kernel", io.Reader(nil)
+		if node.Kind != "self" {
+			cmd, stdin = installerCmd(ctx, ex, script, cmd)
 		}
-		if err := ex.Run(ctx, cmd, bytes.NewReader(script), &job.log); err != nil {
+		if err := ex.Run(ctx, cmd, stdin, &job.log); err != nil {
 			job.end(i, "warn", "پیش‌نیاز کرنلی کامل نصب نشد؛ تانل مستقیم کار می‌کند")
 		} else {
 			job.end(i, "ok", "")
@@ -1191,6 +1240,9 @@ func (s *panelServer) handleFleet(w http.ResponseWriter, r *http.Request) {
 	for i := range t.Links {
 		t.Links[i].PSK = ""
 	}
+	if t.Links == nil {
+		t.Links = []topoLink{} // a list for the pages, never null
+	}
 	jsonOK(w, map[string]any{"self_role": t.SelfRole, "nodes": views, "links": t.Links})
 }
 
@@ -1274,7 +1326,7 @@ func fleetDirectConfigs(l topoLink, name, iranHost, kharejHost string) (ic, kc *
 		// carry the signature, and behind a CDN it would mean nothing
 		Camouflage: l.Camouflage && tr == "tls",
 		Ports:      splitList(l.Ports), UDPPorts: splitList(l.UDPPorts),
-		StatsListen: fmt.Sprintf("127.0.0.1:%d", 38000+int(fnvHash(name)%900)),
+		StatsListen: fleetStatsAddr(name),
 	}
 	if len(c.Ports) == 0 && len(c.UDPPorts) == 0 {
 		return nil, nil, nil, nil, errors.New("حداقل یک پورت منتقل‌شونده وارد کنید")
@@ -1290,7 +1342,11 @@ func fleetDirectConfigs(l topoLink, name, iranHost, kharejHost string) (ic, kc *
 		}
 		c.Endpoints = []Endpoint{{Transport: tr, Server: srv}}
 	} else {
-		setListener(c, tr, "0.0.0.0:"+pstr)
+		at := "0.0.0.0"
+		if l.Combo != "" && l.Combo != "tls" {
+			at = iranHost // the tunnel's inner address, or an IPv6 one
+		}
+		setListener(c, tr, net.JoinHostPort(at, pstr))
 		if tr != "icmp" {
 			iOpen = append(iOpen, pstr+"/"+carrierProto(tr))
 		}
@@ -1317,6 +1373,11 @@ func fleetDirectConfigs(l topoLink, name, iranHost, kharejHost string) (ic, kc *
 		iOpen = append(iOpen, fmt.Sprintf("%d/udp", m.local))
 	}
 	return ic, kc, iOpen, open, nil
+}
+
+// fleetStatsAddr is where a cable's relay answers its status, on each server.
+func fleetStatsAddr(name string) string {
+	return fmt.Sprintf("127.0.0.1:%d", 38000+int(fnvHash(name)%900))
 }
 
 // fleetTunnelName names a cable's tunnel the same on both servers.
@@ -1409,7 +1470,13 @@ func removeTunnelOn(ctx context.Context, e fleetEnd, name string) (string, error
 	if !tunnelNameRE.MatchString(name) {
 		return "", errors.New("bad tunnel name")
 	}
-	cmd := fmt.Sprintf(`N=%s; systemctl disable --now "midos-tunnel@$N" "midos-veil@$N" >/dev/null 2>&1 || true; rm -f "/etc/Midos-tunnel/tunnels/$N.json"; echo "tunnel $N removed"`, shQuote(name))
+	// one unit per command: systemctl refuses the whole list when one of them
+	// does not exist, and the relay would run on and keep its ports
+	cmd := fmt.Sprintf(`N=%s
+for U in "midos-tunnel@$N" "midos-veil@$N"; do systemctl disable --now "$U" >/dev/null 2>&1 || systemctl stop "$U" >/dev/null 2>&1 || true; done
+rm -f "/etc/Midos-tunnel/tunnels/$N.json"
+if systemctl is-active --quiet "midos-tunnel@$N"; then echo "tunnel $N is still running"; exit 1; fi
+echo "tunnel $N removed"`, shQuote(name))
 	out, err := runOut(ctx, e.ex, cmd)
 	return out, err
 }
@@ -1431,7 +1498,11 @@ func (s *panelServer) applyDirect(ctx context.Context, t topology, l topoLink) (
 	if name == "" || name == "kernel" {
 		name = fleetTunnelName(l, iran.node, kharej.node)
 	}
-	ic, kc, iOpen, kOpen, err := fleetDirectConfigs(l, name, iran.host, kharej.host)
+	iranHost, err := comboIranHost(ctx, l, iran)
+	if err != nil {
+		return nil, err
+	}
+	ic, kc, iOpen, kOpen, err := fleetDirectConfigs(l, name, iranHost, kharej.host)
 	if err != nil {
 		return nil, err
 	}
@@ -1473,11 +1544,25 @@ func (s *panelServer) applyDirect(ctx context.Context, t topology, l topoLink) (
 	return results, err
 }
 
-// kernelGroup is every kernel cable of one Iran hub.
+// hasKernel reports whether a cable owns a kernel tunnel: a kernel cable, or a
+// combined one whose relay runs over one.
+func hasKernel(l topoLink) bool {
+	return l.Kind == "kernel" || l.Combo == "gre" || l.Combo == "esp"
+}
+
+// kernelMode is the mode of a cable's kernel tunnel.
+func kernelMode(l topoLink) string {
+	if l.Combo != "" {
+		return l.Combo
+	}
+	return firstNonEmpty(l.Mode, "esp")
+}
+
+// kernelGroup is every cable of one Iran hub that has a kernel tunnel.
 func kernelGroup(t topology, hub string) []topoLink {
 	var out []topoLink
 	for _, l := range t.Links {
-		if l.Kind == "kernel" && (l.A == hub || l.B == hub) {
+		if hasKernel(l) && (l.A == hub || l.B == hub) {
 			out = append(out, l)
 		}
 	}
@@ -1496,11 +1581,9 @@ func (s *panelServer) kernelRun(ctx context.Context, e fleetEnd, env []envKV, ac
 	if err != nil {
 		return "", errors.New("اسکریپت نصب روی سرور مادر نیست")
 	}
-	cmd := "cat > " + remoteInstaller + ".new && chmod 755 " + remoteInstaller + ".new && mv -f " + remoteInstaller + ".new " + remoteInstaller +
-		" && " + envPrefix(env) + " bash " + remoteInstaller + " " + action
-	var stdin io.Reader = bytes.NewReader(script)
-	if e.node.Kind == "self" {
-		cmd, stdin = envPrefix(env)+" bash "+remoteInstaller+" "+action, nil
+	cmd, stdin := envPrefix(env)+" bash "+remoteInstaller+" "+action, io.Reader(nil)
+	if e.node.Kind != "self" {
+		cmd, stdin = installerCmd(ctx, e.ex, script, cmd)
 	}
 	var out bytes.Buffer
 	err = e.ex.Run(ctx, cmd, stdin, &out)
@@ -1520,9 +1603,15 @@ func (s *panelServer) applyKernel(ctx context.Context, t topology, hubID string,
 	if net.ParseIP(hub.host) == nil {
 		return nil, fmt.Errorf("IP سرور ایران «%s» معتبر نیست", nodeName(hub.node))
 	}
-	psk := ""
+	psk, mode, mtu := "", kernelMode(tmpl), ""
 	used := map[int]bool{}
 	for _, l := range keep {
+		if l.Combo != "" {
+			if kernelMode(l) != mode {
+				return nil, errKernelModeShared(l)
+			}
+			mtu = comboMTU[l.Combo]
+		}
 		if l.PSK != "" {
 			psk = l.PSK
 		}
@@ -1533,7 +1622,7 @@ func (s *panelServer) applyKernel(ctx context.Context, t topology, hubID string,
 	if psk == "" {
 		psk = randomToken(16)
 	}
-	base, err := commonKernelEnv(kernelCreateReq{Mode: firstNonEmpty(tmpl.Mode, "esp"), PSK: psk, Watchdog: true})
+	base, err := commonKernelEnv(kernelCreateReq{Mode: mode, PSK: psk, MTU: mtu, Watchdog: true})
 	if err != nil {
 		return nil, err
 	}
@@ -1562,6 +1651,12 @@ func (s *panelServer) applyKernel(ctx context.Context, t topology, hubID string,
 				return nil, errors.New("بیش از ۳۲ سرور خارج روی یک سرور ایران ممکن نیست")
 			}
 		}
+		if l.Combo != "" {
+			// its ports belong to the relay, the kernel tunnel forwards none
+			l.PSK, l.Ports, l.UDPPorts = psk, "", ""
+		} else {
+			l.PSK, l.Mode, l.Tunnel = psk, mode, "kernel"
+		}
 		// a port the kernel installer would refuse stops the build here, with
 		// the server named, before any server is touched
 		for _, p := range append(splitList(l.Ports), splitList(l.UDPPorts)...) {
@@ -1569,7 +1664,6 @@ func (s *panelServer) applyKernel(ctx context.Context, t topology, hubID string,
 				return nil, fmt.Errorf("پورت %q کابل «%s» برای تانل کرنلی معتبر نیست (عدد، بازه مثل 2000-3000 یا تغییر شماره مثل 37826:37825)", p, nodeName(e.node))
 			}
 		}
-		l.PSK, l.Mode, l.Tunnel = psk, firstNonEmpty(tmpl.Mode, "esp"), "kernel"
 		peers = append(peers, peer{l, e})
 		specs = append(specs, e.host+":"+sanitizeLabel(e.node.Label, "kharej"+strconv.Itoa(l.Slot))+":"+strconv.Itoa(l.Slot))
 	}
@@ -1611,6 +1705,10 @@ func (s *panelServer) applyKernel(ctx context.Context, t topology, hubID string,
 			for i := range t.Links {
 				if t.Links[i].ID == p.link.ID {
 					l := &t.Links[i]
+					if l.Combo != "" {
+						l.PSK, l.Slot = p.link.PSK, p.link.Slot
+						continue
+					}
 					l.PSK, l.Slot, l.Mode, l.Ports, l.UDPPorts, l.Tunnel = p.link.PSK, p.link.Slot, p.link.Mode, p.link.Ports, p.link.UDPPorts, "kernel"
 				}
 			}
@@ -1648,11 +1746,14 @@ func (s *panelServer) handleFleetApply(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	var results []stepResult
 	var err error
-	if l.Kind == "kernel" {
+	if hasKernel(l) {
 		hub := kernelHub(t, l)
 		results, err = s.applyKernel(ctx, t, hub, kernelGroup(t, hub), l)
-	} else {
-		results, err = s.applyDirect(ctx, t, l)
+	}
+	if err == nil && l.Kind != "kernel" {
+		var res []stepResult
+		res, err = s.applyDirect(ctx, t, l)
+		results = append(results, res...)
 	}
 	if err != nil {
 		s.audit(r, "fleet-apply", l.ID+" failed: "+err.Error())
@@ -1714,7 +1815,7 @@ func (s *panelServer) takeDown(ctx context.Context, t topology, l topoLink) ([]s
 			keepErr(err)
 		}
 	}
-	if l.Tunnel != "" && l.Kind == "kernel" {
+	if l.Tunnel != "" && hasKernel(l) {
 		hub := kernelHub(t, l)
 		if e, err := s.endOf(t, otherEnd(l, hub)); err == nil {
 			out, err := s.kernelRun(ctx, e, nil, "teardown")
@@ -1746,6 +1847,11 @@ func (s *panelServer) takeDown(ctx context.Context, t topology, l topoLink) ([]s
 // l; the ends, the id and what the panel set (tunnel, key, slot) stay. Fields
 // that do not apply to the cable's kind are cleared.
 func cableSettings(l, req topoLink) topoLink {
+	if l.Combo != "" {
+		// everything but the ports follows from the type
+		l.Ports, l.UDPPorts = req.Ports, req.UDPPorts
+		return l
+	}
 	l.Kind, l.Ports, l.UDPPorts = req.Kind, req.Ports, req.UDPPorts
 	if l.Kind == "kernel" {
 		l.Mode = firstNonEmpty(req.Mode, "esp")
@@ -1764,10 +1870,11 @@ func cableSettings(l, req topoLink) topoLink {
 // the Kharej server's 2053), as the kernel installer reads them
 var kernelPortsRE = regexp.MustCompile(`^(\d{1,5})(?:-(\d{1,5}))?(?::\d{1,5})?$`)
 
-// iranPorts lists the ports a kernel cable takes on its Iran server.
+// iranPorts lists the ports a cable takes on its Iran server.
 func iranPorts(list string) map[int]bool {
 	out := map[int]bool{}
 	for _, p := range splitList(list) {
+		p, _, _ = strings.Cut(p, "=") // a relay's port may name its own target
 		m := kernelPortsRE.FindStringSubmatch(p)
 		if m == nil {
 			continue
@@ -1784,16 +1891,36 @@ func iranPorts(list string) map[int]bool {
 	return out
 }
 
-// kernelPortClash reports a port that cable l would take on its Iran server
-// while another kernel cable of the same server already forwards it: only
-// one of them would ever get the traffic.
-func kernelPortClash(t topology, l topoLink) error {
-	if l.Kind != "kernel" {
-		return nil
+func errKernelModeShared(combo topoLink) error {
+	return fmt.Errorf("تانل‌های کرنلی یک سرور ایران همه از یک نوع‌اند و یک تانل ترکیبی این سرور از %s استفاده می‌کند؛ همان نوع را انتخاب کنید", modeName(combo.Combo))
+}
+
+func modeName(mode string) string {
+	if mode == "gre" {
+		return "MOI"
 	}
+	return strings.ToUpper(mode)
+}
+
+// cableClash reports what would keep cable l from working next to the other
+// cables of its Iran server: a port another one already forwards there, of
+// which only one would ever get the traffic, or a kernel tunnel of another
+// mode. Two plain direct cables are left to the port check at install.
+func cableClash(t topology, l topoLink) error {
 	hub := kernelHub(t, l)
-	for _, x := range kernelGroup(t, hub) {
-		if x.ID == l.ID {
+	for _, x := range t.Links {
+		if x.ID == l.ID || (x.A != hub && x.B != hub) {
+			continue
+		}
+		if hasKernel(l) && hasKernel(x) && kernelMode(l) != kernelMode(x) {
+			if x.Combo != "" {
+				return errKernelModeShared(x)
+			}
+			if l.Combo != "" {
+				return fmt.Errorf("این سرور ایران از قبل تانل کرنلی %s دارد و همهٔ تانل‌های کرنلی‌اش باید از یک نوع باشند؛ نوع دیگری را انتخاب کنید", modeName(kernelMode(x)))
+			}
+		}
+		if !(l.Kind == "kernel" && x.Kind == "kernel") && l.Combo == "" && x.Combo == "" {
 			continue
 		}
 		for _, pair := range [][2]string{{l.Ports, x.Ports}, {l.UDPPorts, x.UDPPorts}} {
@@ -1879,7 +2006,7 @@ func (s *panelServer) handleFleetEdit(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if err := kernelPortClash(trial, next); err != nil {
+	if err := cableClash(trial, next); err != nil {
 		jsonError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -2016,25 +2143,24 @@ func (s *panelServer) handleFleetReaddress(w http.ResponseWriter, r *http.Reques
 	// every applied cable of this server, the kernel ones once per Iran hub
 	var firstErr error
 	hubs := map[string]bool{}
+	note := func(res []stepResult, err error) {
+		results = append(results, res...)
+		if err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
 	for _, l := range t.Links {
 		if l.Tunnel == "" || (l.A != n.ID && l.B != n.ID) {
 			continue
 		}
-		var res []stepResult
-		var err error
-		if l.Kind == "kernel" {
-			hub := kernelHub(t, l)
-			if hubs[hub] {
-				continue
+		if hasKernel(l) {
+			if hub := kernelHub(t, l); !hubs[hub] {
+				hubs[hub] = true
+				note(s.applyKernel(ctx, t, hub, kernelGroup(t, hub), l))
 			}
-			hubs[hub] = true
-			res, err = s.applyKernel(ctx, t, hub, kernelGroup(t, hub), l)
-		} else {
-			res, err = s.applyDirect(ctx, t, l)
 		}
-		results = append(results, res...)
-		if err != nil && firstErr == nil {
-			firstErr = err
+		if l.Kind != "kernel" {
+			note(s.applyDirect(ctx, t, l))
 		}
 	}
 	detail := nodeName(n) + " " + old + " -> " + req.IP
@@ -2075,26 +2201,16 @@ func (s *panelServer) handleFleetLinks(w http.ResponseWriter, r *http.Request) {
 	}
 	var ids []string
 	err := s.updateTopology(func(t *topology) error {
-		if req.SelfRole == "iran" && t.SelfRole != "iran" {
-			for _, l := range t.Links {
-				if l.A == "self" || l.B == "self" {
-					return errors.New("نقش این سرور در طراحی شبکه «ایران» نیست و کابل دارد؛ آن را در طراحی شبکه درست کنید")
-				}
+		if req.SelfRole == "iran" {
+			if err := takeSelfRole(t, "iran"); err != nil {
+				return err
 			}
-			t.SelfRole = "iran"
 		}
 		if t.SelfRole == "" {
 			t.SelfRole = "none"
 		}
 		// the map may not hold the mother yet if the designer was never opened
-		hasSelf := false
-		for _, n := range t.Nodes {
-			hasSelf = hasSelf || n.Kind == "self"
-		}
-		if !hasSelf {
-			host, _ := os.Hostname()
-			t.Nodes = append([]topoNode{{ID: "self", Kind: "self", Label: host}}, t.Nodes...)
-		}
+		addSelf(t)
 		for _, in := range req.Links {
 			l := cableSettings(topoLink{ID: "l" + randomToken(6), A: in.A, B: in.B}, in)
 			if l.Kind != "direct" && l.Kind != "kernel" {
@@ -2116,7 +2232,7 @@ func (s *panelServer) handleFleetLinks(w http.ResponseWriter, r *http.Request) {
 		}
 		for _, id := range ids {
 			l, _ := linkByID(*t, id)
-			if err := kernelPortClash(*t, l); err != nil {
+			if err := cableClash(*t, l); err != nil {
 				return err
 			}
 		}
@@ -2268,6 +2384,41 @@ func (s *panelServer) lendBlob(data []byte) (string, func()) {
 	}
 }
 
+func sha256Hex(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+// publishedCopy lists where this release's binary or kernel installer can be
+// downloaded, when sum is the sha256 of this panel's own copy: a server whose
+// route to the panel cuts downloads short mostly still reaches these.
+func (s *panelServer) publishedCopy(sum string) []string {
+	asset := ""
+	if _, self, err := selfBinary(); err == nil && self == sum {
+		asset = updateAsset()
+	} else if script, err := s.kernelScript(); err == nil && sha256Hex(script) == sum {
+		asset = "Midos-tunnel.sh"
+	} else {
+		return nil
+	}
+	urls := []string{strings.Replace(updateBase, "/latest/download", "/download/v"+version, 1) + "/" + asset}
+	for _, m := range updateMirrors {
+		urls = append(urls, mirrorBase(m, "dist-v"+version)+"/"+asset)
+	}
+	return urls
+}
+
+// installerCmd is the command that puts the kernel installer on a server and
+// runs it with the arguments in tail; one that is there already is not sent.
+func installerCmd(ctx context.Context, ex hostExec, script []byte, tail string) (string, io.Reader) {
+	sum, _ := runOut(ctx, ex, "sha256sum "+remoteInstaller+" 2>/dev/null | cut -d' ' -f1")
+	if sum == sha256Hex(script) {
+		return tail, nil
+	}
+	return "cat > " + remoteInstaller + ".new && chmod 755 " + remoteInstaller + ".new && mv -f " + remoteInstaller + ".new " + remoteInstaller +
+		" && " + tail, bytes.NewReader(script)
+}
+
 func (s *panelServer) handleBlob(w http.ResponseWriter, r *http.Request) {
 	s.fleetMu.Lock()
 	b, ok := s.fleetBlobs[r.PathValue("token")]
@@ -2293,6 +2444,7 @@ type fleetState struct {
 	fleetSeen  atomic.Int64
 	selfFacts  atomic.Pointer[nodeFacts]
 	topoMu     sync.Mutex
+	combo      *comboRun // the last combined-tunnel build, guarded by fleetMu
 }
 
 func (f *fleetState) initFleet() {

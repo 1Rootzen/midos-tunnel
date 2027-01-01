@@ -293,6 +293,5 @@ onMounted(async () => {
 .lst-row { display: grid; grid-template-columns: 1fr 110px; gap: 10px; align-items: center; }
 .lst-row .check { margin: 6px 0; }
 .tr-help { margin-top: 14px; }
-.form-actions { display: flex; gap: 8px; margin-top: 16px; }
 .kcore > .card { max-width: none; }
 </style>

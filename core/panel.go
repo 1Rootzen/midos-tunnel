@@ -401,7 +401,7 @@ func runPanel(path string) error {
 		return err
 	}
 	s := newPanelServer(path, cfg, execRunner)
-	jobLend = s.lendBlob
+	jobLend, jobPublished = s.lendBlob, s.publishedCopy
 	if m := newMigration(execRunner, s.unitDir, cfg.TunnelsDir, true); m.needed() {
 		go func() {
 			err := m.runAll()
@@ -474,8 +474,8 @@ func (s *panelServer) routes() http.Handler {
 
 	mux.HandleFunc("GET "+b+"/api/kernel", s.authed(s.handleKernel))
 	mux.HandleFunc("POST "+b+"/api/kernel/action", s.authed(s.handleKernelAction))
-	mux.HandleFunc("POST "+b+"/api/kernel/create", s.authed(s.handleKernelCreate))
-	mux.HandleFunc("POST "+b+"/api/kernel/teardown", s.authed(s.handleKernelTeardown))
+	mux.HandleFunc("POST "+b+"/api/kernel/create", s.authed(s.keepComboKernel(s.handleKernelCreate)))
+	mux.HandleFunc("POST "+b+"/api/kernel/teardown", s.authed(s.keepComboKernel(s.handleKernelTeardown)))
 	mux.HandleFunc("GET "+b+"/api/kernel/logs", s.authed(s.handleKernelLogs))
 	mux.HandleFunc("POST "+b+"/api/kernel/ping", s.authed(s.handleKernelPing))
 
@@ -500,12 +500,14 @@ func (s *panelServer) routes() http.Handler {
 	mux.HandleFunc("POST "+b+"/api/topology/bench", s.authed(s.handleBenchStart))
 	mux.HandleFunc("GET "+b+"/api/fleet", s.authed(s.handleFleet))
 	mux.HandleFunc("POST "+b+"/api/fleet/add", s.authed(s.handleFleetAdd))
-	mux.HandleFunc("POST "+b+"/api/fleet/apply", s.authed(s.handleFleetApply))
-	mux.HandleFunc("POST "+b+"/api/fleet/unlink", s.authed(s.handleFleetUnlink))
-	mux.HandleFunc("POST "+b+"/api/fleet/edit", s.authed(s.handleFleetEdit))
-	mux.HandleFunc("POST "+b+"/api/fleet/links", s.authed(s.handleFleetLinks))
-	mux.HandleFunc("POST "+b+"/api/fleet/readdress", s.authed(s.handleFleetReaddress))
-	mux.HandleFunc("POST "+b+"/api/fleet/remove", s.authed(s.handleFleetRemove))
+	mux.HandleFunc("POST "+b+"/api/fleet/apply", s.authed(s.whenNoCombo(s.handleFleetApply)))
+	mux.HandleFunc("POST "+b+"/api/fleet/unlink", s.authed(s.whenNoCombo(s.handleFleetUnlink)))
+	mux.HandleFunc("POST "+b+"/api/fleet/edit", s.authed(s.whenNoCombo(s.handleFleetEdit)))
+	mux.HandleFunc("POST "+b+"/api/fleet/links", s.authed(s.whenNoCombo(s.handleFleetLinks)))
+	mux.HandleFunc("POST "+b+"/api/fleet/readdress", s.authed(s.whenNoCombo(s.handleFleetReaddress)))
+	mux.HandleFunc("POST "+b+"/api/fleet/remove", s.authed(s.whenNoCombo(s.handleFleetRemove)))
+	mux.HandleFunc("GET "+b+"/api/combo", s.authed(s.handleComboGet))
+	mux.HandleFunc("POST "+b+"/api/combo", s.authed(s.handleComboCreate))
 	mux.HandleFunc("GET "+b+"/api/audit", s.authed(s.handleAudit))
 	mux.HandleFunc("GET "+b+"/api/update", s.authed(s.handleUpdateCheck))
 	mux.HandleFunc("POST "+b+"/api/update", s.authed(s.handleUpdateApply))

@@ -12,7 +12,7 @@ const props = defineProps({
   cables: { type: Array, default: () => [] },
 });
 const COLOR = { ok: '#3ee0a1', warn: '#ffc24d', bad: '#ff4d5e', off: '#6b7581' };
-const CABLE = { up: 'ok', warn: 'warn', down: 'bad', missing: 'bad', off: 'off', draft: 'off' };
+const CABLE = { up: 'ok', warn: 'warn', down: 'bad', missing: 'bad', wait: 'off', off: 'off', draft: 'off' };
 const ROW = 46;
 
 // drawn at the card's real width, so the text keeps its size on any screen;

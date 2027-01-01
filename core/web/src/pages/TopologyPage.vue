@@ -17,6 +17,7 @@ import FormField from '../components/FormField.vue';
 import GlassWindow from '../components/GlassWindow.vue';
 import AppIcon from '../components/AppIcon.vue';
 import AddServerWindow from '../components/AddServerWindow.vue';
+import { comboName } from '../lib/combo.js';
 import CableEditWindow from '../components/CableEditWindow.vue';
 import ReaddressWindow from '../components/ReaddressWindow.vue';
 import StealthFields from '../components/StealthFields.vue';
@@ -73,7 +74,7 @@ const liveById = () => {
   return m;
 };
 const CABLE_KEYS = ['kind', 'transport', 'port', 'ports', 'udp_ports', 'reverse', 'preset', 'carriers', 'mux_version', 'mode', 'tunnel',
-  'server_name', 'tls_fragment', 'rotate_sec', 'decoy', 'camouflage', 'pad'];
+  'server_name', 'tls_fragment', 'rotate_sec', 'decoy', 'camouflage', 'pad', 'combo'];
 const linkState = (l) => cableState(l, liveById());
 const linkRtt = (l) => cableRtt(l, liveById());
 
@@ -542,7 +543,7 @@ onBeforeUnmount(() => {
         <p v-if="selLink.kind === 'direct'" class="muted tp-dir">{{ selLink.reverse
           ? $t('معکوس: سرور خارج به سرور ایران وصل می‌شود؛ پورت حامل روی ایران باز می‌شود و روی خارج پورت ورودی لازم نیست. برای خارجی که پشت فایروال است یا IP ورودی‌اش بسته است.')
           : $t('مستقیم: سرور ایران به سرور خارج وصل می‌شود؛ پورت حامل روی خارج باز می‌شود.') }}</p>
-        <div v-if="selLink.tunnel" class="tp-applied"><AppIcon name="shield" /><span>{{ selLink.kind === 'kernel' ? $t('تانل کرنلی اعمال شده') : $t('تانل «{name}»', { name: selLink.tunnel }) }}</span></div>
+        <div v-if="selLink.tunnel" class="tp-applied"><AppIcon name="shield" /><span>{{ selLink.combo ? $t('ترکیبی · {name}', { name: $t(comboName(selLink.combo)) }) : selLink.kind === 'kernel' ? $t('تانل کرنلی اعمال شده') : $t('تانل «{name}»', { name: selLink.tunnel }) }}</span></div>
 
         <template v-if="selLink.kind === 'direct'">
           <FormField :label="$t('ترنسپورت')" :hint="$t((TRANSPORTS[selLink.transport] || {}).help)">

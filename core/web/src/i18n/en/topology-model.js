@@ -6,6 +6,7 @@ export default {
   'اعمال‌نشده': 'Not applied',
   'متصل': 'Connected',
   'فعال، بدون حامل': 'Active, no carrier',
+  'خواندن وضعیت…': 'Reading status…',
   'خطا': 'Error',
   'متوقف': 'Stopped',
   'تانل پیدا نشد': 'Tunnel not found',

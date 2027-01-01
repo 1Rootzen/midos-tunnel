@@ -1,5 +1,6 @@
 import { trName } from '../lib/constants.js';
 import { t, i18n } from '../lib/i18n.js';
+import { comboName } from '../lib/combo.js';
 import { KERNEL_MODES, CABLE, cableType } from './engine.js';
 
 export { DEF_PORT } from '../lib/constants.js';
@@ -27,6 +28,7 @@ export function serialize(topo) {
 }
 
 export function cableLabel(l, rtt) {
+  if (l.combo) return t(comboName(l.combo)) + (rtt != null ? ' · ' + Math.round(rtt) + 'ms' : '');
   const tr = l.kind === 'direct'
     ? trName(l.transport) + (l.transport === 'icmp' ? '' : ' :' + (l.port || ''))
     : t((KERNEL_MODES.find((m) => m[0] === l.mode) || [null, l.mode])[1]);

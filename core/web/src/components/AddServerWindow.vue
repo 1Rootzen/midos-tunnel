@@ -127,16 +127,4 @@ onBeforeUnmount(() => clearTimeout(timer));
 .srv-progress { height: 4px; border-radius: 4px; background: rgba(255, 255, 255, 0.06); overflow: hidden; margin-bottom: 14px; }
 .srv-progress i { display: block; height: 100%; background: linear-gradient(90deg, #8f96f0, #3d45aa); box-shadow: 0 0 12px rgba(84, 94, 210, 0.7); transition: width 0.5s ease; }
 .srv-progress i.bad { background: var(--bad); }
-.srv-steps { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 8px; }
-.srv-steps li { display: flex; gap: 10px; align-items: flex-start; color: var(--ti-2); }
-.srv-steps li .ic { width: 22px; height: 22px; flex: none; display: grid; place-items: center; border-radius: 50%; border: 1px solid var(--line-2); font-size: 12px; font-weight: 700; }
-.srv-steps li .ic .spin { width: 12px; height: 12px; }
-.srv-steps li div { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.srv-steps li small { color: var(--ti-3); font-size: 12px; }
-.srv-steps li.ok .ic { color: var(--ok); border-color: rgba(62, 224, 161, 0.5); }
-.srv-steps li.bad .ic { color: var(--bad); border-color: rgba(255, 77, 94, 0.5); }
-.srv-steps li.warn .ic { color: var(--warn); border-color: rgba(255, 194, 77, 0.5); }
-.srv-steps li.skip { opacity: 0.55; }
-.srv-steps li.run b { color: var(--ti); }
-.srv-log { max-height: 260px; overflow: auto; white-space: pre-wrap; direction: ltr; text-align: left; font-size: 11.5px; }
 </style>

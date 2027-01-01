@@ -88,6 +88,12 @@ export const patterns = [
   [/^تا (\d+) روز دیگر معتبر است\.$/, 'Valid for $1 more days.'],
 
   // fleet
+  [/^اتصال SSH به (\S+) ناموفق بود: پورت باز است ولی سرور هیچ جوابی نمی‌دهد[\s\S]*? \(([\s\S]*)\)$/, 'SSH connection to $1 failed: the port is open but the server never answers. Check the SSH port; if it is right, filtering on the route from Iran blocks SSH to this server ($2)'],
+  [/^اتصال SSH به (\S+) ناموفق بود: سرور جواب می‌دهد ولی مسیر ایران[\s\S]*? \(([\s\S]*)\)$/, 'SSH connection to $1 failed: the server answers, but the route from Iran cuts the SSH connection during login. Try again in a few minutes or change the server\'s SSH port ($2)'],
+  [/^اتصال SSH به (\S+) ناموفق بود: نام کاربری، رمز یا کلید SSH درست نیست[\s\S]*? \(([\s\S]*)\)$/, 'SSH connection to $1 failed: the user name, password or SSH key is wrong, or password login is turned off on the server ($2)'],
+  [/^اتصال SSH به (\S+) ناموفق بود: روی این پورت SSH روشن نیست[\s\S]*? \(([\s\S]*)\)$/, 'SSH connection to $1 failed: SSH is not running on this port; check the SSH port ($2)'],
+  [/^اتصال SSH به (\S+) ناموفق بود: این سرور از اینجا در دسترس نیست[\s\S]*? \(([\s\S]*)\)$/, 'SSH connection to $1 failed: the server cannot be reached from here; check its IP, port and firewall ($2)'],
+  [/^(?:کپی باینری ناموفق بود: )?مسیر بین این پنل و سرور هر اتصال را بعد از چند کیلوبایت قطع می‌کند[\s\S]*$/, 'The route between this panel and the server cuts every connection after a few kilobytes, and the server could not download the published release either; install this Midos version on that server directly once, then try again'],
   [/^اتصال SSH به (\S+) ناموفق بود: ([\s\S]*)$/, 'SSH connection to $1 failed: $2'],
   [/^سرور «(.+)» هنوز آماده نیست؛ اول آن را اضافه و نصب کنید$/, 'Server “$1” is not ready yet; add and install it first'],
   [/^سرور (\S+) قبلاً با نام «(.+)» اضافه شده است$/, 'Server $1 is already added as “$2”'],

@@ -265,6 +265,7 @@ func runClient(cfg *Config) error {
 	}
 	pool := newCarrierPool(cfg)
 	defer pool.closeAll()
+	probePool.Store(pool)
 	if cfg.dials() && cfg.RotateSec > 0 {
 		go pool.rotateLoop(cfg)
 	}

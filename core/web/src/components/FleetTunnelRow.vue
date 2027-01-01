@@ -9,7 +9,7 @@ import AppIcon from './AppIcon.vue';
 // designer, where the cable is managed; its edit button changes the cable here.
 const props = defineProps({ c: { type: Object, required: true } });
 const emit = defineEmits(['edit']);
-const DOT = { up: 'ok', warn: 'warn', down: 'bad', missing: 'bad', off: '', draft: '' };
+const DOT = { up: 'ok', warn: 'warn', down: 'bad', missing: 'bad', wait: '', off: '', draft: '' };
 const dot = computed(() => DOT[props.c.st] || '');
 </script>
 

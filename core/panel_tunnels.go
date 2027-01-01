@@ -27,6 +27,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -710,10 +711,10 @@ func peerConfig(c *Config, host string) (*Config, []string, error) {
 	// per-port destination (443=10.0.0.5:2096) belongs on the side that dials
 	// the service, so it is carried onto the server peer.
 	for _, m := range maps {
-		p.Ports = append(p.Ports, serverPortSpec(m))
+		p.Ports = addOnce(p.Ports, serverPortSpec(m))
 	}
 	for _, m := range udp {
-		p.UDPPorts = append(p.UDPPorts, serverPortSpec(m))
+		p.UDPPorts = addOnce(p.UDPPorts, serverPortSpec(m))
 	}
 	if c.Mode == "client" {
 		p.Mode, p.Targets = "server", "127.0.0.1"
@@ -823,6 +824,14 @@ func serverPortSpec(m portMap) string {
 		}
 	}
 	return s
+}
+
+// addOnce keeps one entry for a port that several ports of the other side lead to.
+func addOnce(list []string, v string) []string {
+	if slices.Contains(list, v) {
+		return list
+	}
+	return append(list, v)
 }
 
 func fnvHash(s string) uint32 {

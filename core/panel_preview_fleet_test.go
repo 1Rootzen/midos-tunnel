@@ -21,6 +21,17 @@ type previewHost struct {
 
 func (h previewHost) Run(_ context.Context, cmd string, _ io.Reader, out io.Writer) error {
 	switch {
+	case cmd == "id -u":
+		_, _ = io.WriteString(out, "0\n")
+	case strings.Contains(cmd, "/probe"):
+		time.Sleep(3 * time.Second)
+		_, _ = io.WriteString(out, `{"ok":true,"carriers":4,"passed":4,"tried":4,"ms":212}`)
+	case cmd == comboScanScript:
+		time.Sleep(time.Second)
+		_, _ = io.WriteString(out, "mem 2050000000\nport tcp 0.0.0.0:443 users:((\"nginx\",pid=9,fd=3))\n")
+	case strings.Contains(cmd, "provision") || strings.Contains(cmd, "apt-get"):
+		time.Sleep(2 * time.Second)
+		_, _ = io.WriteString(out, "done\n")
 	case strings.Contains(cmd, `echo "hostname=`):
 		_, _ = io.WriteString(out, h.facts)
 	case strings.Contains(cmd, "/proc/stat"):
@@ -56,9 +67,9 @@ func previewFleet(s *panelServer) {
 	f2 := previewFacts("de-fsn1", "Debian GNU/Linux 12 (bookworm)", "AMD EPYC 7763 64-Core Processor", 2, "4100000000")
 	f3 := previewFacts("nl-ams", "Ubuntu 22.04.5 LTS", "AMD EPYC-Rome Processor", 2, "2050000000")
 	hosts := map[string]hostExec{
-		"self":          previewHost{seed: 0.2, facts: previewFacts("mother", "Ubuntu 24.04.1 LTS", "Intel Xeon Gold 6230", 2, "4100000000")},
+		"self":          previewHost{seed: 0.2, facts: previewFacts("mother", "Ubuntu 24.04.1 LTS", "Intel Xeon Gold 6230", 2, "4100000000"), tuns: []string{"fl-mother-de-hetzn-k6jkl active 4 61.2"}, kern: "active"},
 		"203.0.113.11":  previewHost{seed: 0.6, facts: f1, tuns: []string{"fl-ir-teh-de-fsn-k3abc active 2 48.5"}, kern: "active"},
-		"198.51.100.40": previewHost{seed: 0.9, facts: f2, tuns: []string{"fl-ir-teh-de-fsn-k3abc active 2 48.5"}},
+		"198.51.100.40": previewHost{seed: 0.9, facts: f2, tuns: []string{"fl-ir-teh-de-fsn-k3abc active 2 48.5", "fl-mother-de-hetzn-k6jkl active 4 61.2"}},
 		"198.51.100.7":  previewHost{seed: 0.4, facts: f3, kern: "active"},
 	}
 	fleetExecFor = func(_ *panelServer, n topoNode) hostExec {
@@ -68,11 +79,15 @@ func previewFleet(s *panelServer) {
 		if h, ok := hosts[n.IP]; ok {
 			return h
 		}
-		return previewHost{}
+		return previewHost{facts: f2}
 	}
+	fleetBootstrap = func(sshTarget) (hostExec, string, func(), error) {
+		return previewHost{facts: f2}, "SHA256:new", func() {}, nil
+	}
+	kernelScriptPathVar = "../Midos-tunnel.sh" // only read: the preview's servers run nothing
 	pf := func(f string) *nodeFacts { x, _ := parseFacts(f); return &x }
 	now := time.Now().Unix()
-	t := topology{SelfRole: "none",
+	t := topology{SelfRole: "iran",
 		Nodes: []topoNode{
 			{ID: "self", Kind: "self", Label: "mother", X: 0, Y: 0},
 			{ID: "nir1", Kind: "iran", Label: "ir-tehran", IP: "203.0.113.11", X: 300, Y: -100, SSHUser: "root", SSHPort: 22, State: "ready", Facts: pf(f1), HostKey: "SHA256:x", AddedAt: now - 86400},
@@ -84,6 +99,7 @@ func previewFleet(s *panelServer) {
 		Links: []topoLink{
 			{ID: "lk3abc", A: "nir1", B: "nkh1", Kind: "direct", Transport: "tls", Port: 443, Ports: "443, 2053", Carriers: 2, Preset: "balance", Tunnel: "fl-ir-teh-de-fsn-k3abc"},
 			{ID: "lk4def", A: "nir1", B: "nkh2", Kind: "kernel", Mode: "esp", Ports: "8443", Tunnel: "kernel", PSK: "preview-psk-123", Slot: 1},
+			{ID: "lk6jkl", A: "self", B: "nkh1", Kind: "direct", Combo: "gre", Reverse: true, Transport: "tls", Port: 18443, Ports: "2096, 8080:80", UDPPorts: "51820", Carriers: 4, Preset: "turbo", MuxVersion: 2, Tunnel: "fl-mother-de-hetzn-k6jkl", Slot: 1},
 			{ID: "lk5ghi", A: "nir2", B: "nkh2", Kind: "direct", Transport: "kcp", Port: 4000, Ports: "443", Carriers: 2, Reverse: true},
 		},
 	}

@@ -67,7 +67,7 @@ const tunnels = computed(() => props.links
     const s = cableState(l, props.byId);
     return { id: l.id, peer: nodeName(other), role: ROLE_FA[other.role] || '', kind: cableKindText(l, KERNEL_MODES), st: s, text: STATE_TEXT[s] || s };
   }));
-const DOT = { up: 'ok', warn: 'warn', down: 'bad', off: '', draft: '', missing: 'bad' };
+const DOT = { up: 'ok', warn: 'warn', down: 'bad', off: '', wait: '', draft: '', missing: 'bad' };
 </script>
 
 <template>

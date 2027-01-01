@@ -20,7 +20,8 @@ type fakeHost struct {
 	name  string
 	cmds  []string
 	stdin []string
-	fail  string // a command containing this fails
+	fail  string            // a command containing this fails
+	reply map[string]string // what a command holding the key prints
 }
 
 func (h *fakeHost) Run(_ context.Context, cmd string, stdin io.Reader, out io.Writer) error {
@@ -34,6 +35,12 @@ func (h *fakeHost) Run(_ context.Context, cmd string, stdin io.Reader, out io.Wr
 	h.cmds, h.stdin = append(h.cmds, cmd), append(h.stdin, in)
 	if h.fail != "" && strings.Contains(cmd, h.fail) {
 		return io.ErrUnexpectedEOF
+	}
+	for k, v := range h.reply {
+		if strings.Contains(cmd, k) {
+			_, _ = io.WriteString(out, v)
+			return nil
+		}
 	}
 	switch {
 	case cmd == "id -u":

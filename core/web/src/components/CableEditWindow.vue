@@ -7,7 +7,9 @@ import { t, fwd } from '../lib/i18n.js';
 import { nodeName, cableType } from '../lib/fleet.js';
 import GlassWindow from './GlassWindow.vue';
 import CableFields from './CableFields.vue';
+import FormField from './FormField.vue';
 import AppIcon from './AppIcon.vue';
+import { comboName } from '../lib/combo.js';
 
 // Edits a tunnel the panel built between two servers: new ports, transport,
 // direction or kind. Saving rebuilds the tunnel on both servers.
@@ -32,7 +34,7 @@ onMounted(async () => {
     const [a, b] = [byId[x.a] || {}, byId[x.b] || {}];
     const [ir, kh] = a.role === 'kharej' ? [b, a] : [a, b];
     ends.value = nodeName(ir) + ' ' + fwd() + ' ' + nodeName(kh);
-    Object.assign(l, { kind: x.kind, ports: x.ports || '', udp_ports: x.udp_ports || '', reverse: !!x.reverse, mode: x.mode || 'esp',
+    Object.assign(l, { kind: x.kind, combo: x.combo || '', ports: x.ports || '', udp_ports: x.udp_ports || '', reverse: !!x.reverse, mode: x.mode || 'esp',
       transport: x.transport || 'tls', port: x.port || '', preset: x.preset || 'balance', carriers: x.carriers || 2, mux_version: x.mux_version || 1,
       server_name: x.server_name || '', tls_fragment: !!x.tls_fragment, rotate_sec: x.rotate_sec || 0, decoy: x.decoy || '', camouflage: !!x.camouflage, pad: !!x.pad });
     was = cableType(x);
@@ -64,7 +66,12 @@ async function save() {
   <GlassWindow :title="$t('ویرایش تانل {ends}', { ends })" icon="edit" :width="680" :closable="!busy" @close="emit('close')">
     <div v-if="!loaded" class="empty"><span class="spin"></span></div>
     <div v-else class="cable-edit">
-      <CableFields :l="l" />
+      <template v-if="l.combo">
+        <p class="muted">{{ $t('تانل ترکیبی {name}: فقط پورت‌هایش تغییر می‌کند. برای نوع دیگر، آن را حذف کنید و از بخش «تانل ترکیبی» دوباره بسازید.', { name: $t(comboName(l.combo)) }) }}</p>
+        <FormField :label="$t('پورت‌های TCP منتقل‌شونده')" :hint="$t('مثال: 443 یا 443:2053 یا 8000-8010')"><input v-model="l.ports" type="text" dir="ltr" /></FormField>
+        <FormField :label="$t('پورت‌های UDP (اختیاری)')"><input v-model="l.udp_ports" type="text" dir="ltr" /></FormField>
+      </template>
+      <CableFields v-else :l="l" />
       <p class="hint">{{ $t('با ذخیره، تانل با تنظیمات تازه روی هر دو سرور دوباره ساخته می‌شود و کاربرانش چند ثانیه قطع می‌شوند.') }}</p>
       <pre v-if="out" class="logs">{{ out }}</pre>
       <div class="form-actions">

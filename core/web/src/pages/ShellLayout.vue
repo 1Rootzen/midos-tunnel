@@ -11,6 +11,7 @@ import mark from '../assets/logo-mark.webp';
 const NAV = [
   ['dashboard', 'داشبورد', 'dash'],
   ['tunnels', 'تانل‌ها', 'tunnel'],
+  ['combo', 'تانل ترکیبی', 'layers'],
   ['servers', 'سرورها', 'cpu'],
   ['topology', 'طراحی شبکه', 'node'],
   ['benchmark', 'تست مسیر', 'gauge'],

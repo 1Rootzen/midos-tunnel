@@ -1,6 +1,7 @@
 import { trName } from './constants.js';
 import { t } from './i18n.js';
 import { split } from './format.js';
+import { comboName } from './combo.js';
 
 // The fleet: the mother server and the Iran / Kharej servers it manages. These
 // helpers are shared by the servers page and the network designer. The Persian
@@ -15,7 +16,7 @@ export const NODE_STATE = {
   '': ['', 'اضافه نشده'],
 };
 export const KERNEL_MODES = [['esp', 'ESP (IPsec)'], ['espudp', 'ESP روی UDP'], ['gre', 'MOI'], ['fou', 'FOU'], ['ipsec', 'IPsec کامل']];
-export const STATE_TEXT = { draft: 'اعمال‌نشده', up: 'متصل', warn: 'فعال، بدون حامل', down: 'خطا', off: 'متوقف', missing: 'تانل پیدا نشد' };
+export const STATE_TEXT = { draft: 'اعمال‌نشده', up: 'متصل', warn: 'فعال، بدون حامل', wait: 'خواندن وضعیت…', down: 'خطا', off: 'متوقف', missing: 'تانل پیدا نشد' };
 export const STEP_ICON = { run: '◌', ok: '✓', bad: '✕', warn: '!', skip: '–' };
 
 export const roleOf = (n, selfRole) => (n.kind === 'self' ? selfRole : n.kind);
@@ -27,7 +28,7 @@ export function cableState(l, byId) {
   const ends = [byId[l.a], byId[l.b]].filter(Boolean);
   if (ends.length < 2) return 'missing';
   if (ends.some((n) => n.stats && n.stats.error)) return 'down';
-  if (ends.some((n) => !n.stats)) return 'warn';
+  if (ends.some((n) => !n.stats)) return 'wait'; // not sampled yet, as just after the panel starts
   if (l.kind === 'kernel') {
     const st = ends.map((n) => n.stats.kernel);
     if (st.every((s) => s === 'active')) return 'up';
@@ -52,6 +53,7 @@ export function cableRtt(l, byId) {
 }
 
 export function cableKindText(l, kernelModes) {
+  if (l.combo) return t('ترکیبی · {name}', { name: t(comboName(l.combo)) });
   if (l.kind === 'kernel') return t('کرنلی · {mode}', { mode: t((kernelModes.find((m) => m[0] === l.mode) || [null, l.mode || 'ESP'])[1]) });
   const tr = trName(l.transport || 'tls') + (l.transport === 'icmp' ? '' : ' :' + (l.port || ''));
   return l.reverse ? t('معکوس · {tr}', { tr }) : t('مستقیم · {tr}', { tr });
